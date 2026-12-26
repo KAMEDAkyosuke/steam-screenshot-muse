@@ -15,6 +15,7 @@ use crate::api::{Api, FetchError, RefreshError, Vm};
 use crate::pairing::{Pairing, Store};
 use crate::picture;
 use crate::session::{ConnectError, PostError, Session};
+use crate::shutdown;
 
 /// The servers the SDK allows; anything else in the record is not used.
 pub const API_URLS: [&str; 2] = ["https://api.muse.ai", "https://hatch-api.meta.ai"];
@@ -129,6 +130,7 @@ impl Client {
             )));
         }
         println!("INFO the access token was refused (HTTP {status}); refreshing the tokens");
+        let _held = shutdown::hold();
         // Noted first: should this process end before the answer is saved,
         // the next one knows that the refresh token may be used up.
         let before = pairing.clone();
@@ -290,6 +292,106 @@ mod tests {
         assert!(matches!(outcome(400, b"no"), Err(SendError::Permanent(_))));
         assert!(matches!(outcome(429, b""), Err(SendError::Transient(_))));
         assert!(matches!(outcome(503, b""), Err(SendError::Transient(_))));
+    }
+
+    /// An API that answers the requests in order, each with a delay in ms, a
+    /// status (0: hangs up instead) and a body. Returns its address, and the
+    /// first line of each request as it comes.
+    fn api(answers: Vec<(u64, u16, &'static str)>) -> (String, std::sync::mpsc::Receiver<String>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        let (requests, seen) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for (delay, status, body) in answers {
+                let mut tcp = listener.accept().unwrap().0;
+                let (mut data, mut buf) = (Vec::new(), [0u8; 4096]);
+                // A POST ends with its JSON body, a GET with an empty line.
+                while !data.ends_with(b"}") && !(data.starts_with(b"GET") && data.ends_with(b"\r\n\r\n")) {
+                    let n = tcp.read(&mut buf).unwrap();
+                    assert_ne!(n, 0);
+                    data.extend_from_slice(&buf[..n]);
+                }
+                let _ = requests.send(String::from_utf8_lossy(&data).lines().next().unwrap().to_string());
+                sleep(Duration::from_millis(delay));
+                if status != 0 {
+                    let length = body.len();
+                    let _ = write!(tcp, "HTTP/1.1 {status} x\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n{body}");
+                }
+            }
+        });
+        (address, seen)
+    }
+
+    const VMS: &str = r#"{"vm_list":[{"vm_id":"v","vm_auth_token":"t"}]}"#;
+    const TOKENS: &str = r#"{"access_token":"device:a1","refresh_token":"hatch_refresh:r1"}"#;
+
+    fn client_for(dir: &Path, server: String) -> Client {
+        std::fs::write(dir.join("pairing.json"), RECORD).unwrap();
+        let mut client = Client::new(Store::open(dir.to_path_buf()), None);
+        client.server = Some(server);
+        client
+    }
+
+    #[test]
+    fn a_lost_refresh_waits() {
+        // No answer, an answer without tokens, and a 5xx: the tokens may have been replaced.
+        for lost in [(0, 0, ""), (0, 200, "{}"), (0, 500, "")] {
+            let dir = temp_dir("lost");
+            let (server, seen) = api(vec![(0, 401, ""), lost, (0, 401, ""), (0, 200, VMS)]);
+            let client = client_for(&dir, server);
+            assert!(matches!(client.check(), Err(SendError::Transient(_))));
+            let pairing = client.store.load().unwrap();
+            assert_eq!((pairing.access_token(), pairing.refresh_token()), ("device:a0", "hatch_refresh:r0"));
+            assert!(pairing.refresh_wait() > 50);
+            // The refresh token is not sent again yet, but the access token is tried.
+            assert!(matches!(client.check(), Err(SendError::Transient(_))));
+            assert!(client.check().is_ok());
+            let paths: Vec<String> = seen.try_iter().map(|r| r.split(' ').nth(1).unwrap().to_string()).collect();
+            assert_eq!(paths, ["/fetch_vms", "/device_token/refresh", "/fetch_vms", "/fetch_vms"]);
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
+    }
+
+    #[test]
+    fn an_unused_refresh_goes_again() {
+        let dir = temp_dir("unused");
+        let answers = vec![(0, 401, ""), (0, 503, ""), (0, 401, ""), (0, 429, ""), (0, 401, ""), (0, 200, TOKENS), (0, 200, VMS)];
+        let client = client_for(&dir, api(answers).0);
+        for _ in 0..2 {
+            assert!(matches!(client.check(), Err(SendError::Transient(_))));
+            assert_eq!(client.store.load().unwrap().refresh_wait(), 0);
+        }
+        assert!(client.check().is_ok());
+        assert_eq!(client.store.load().unwrap().refresh_token(), "hatch_refresh:r1");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Runs itself again as a process of its own, and ends that one during a refresh.
+    #[test]
+    fn a_refresh_is_saved_before_the_end() {
+        use std::os::unix::process::ExitStatusExt;
+        if let Ok(server) = std::env::var("REFRESH_CHILD") {
+            shutdown::install();
+            let _ = client_for(Path::new(&std::env::var("REFRESH_DIR").unwrap()), server).check();
+            sleep(Duration::from_secs(10)); // the signal ends it here
+            return;
+        }
+        let dir = temp_dir("end");
+        let (server, seen) = api(vec![(0, 401, ""), (1000, 200, TOKENS), (0, 200, VMS)]);
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "muse::tests::a_refresh_is_saved_before_the_end"])
+            .env("REFRESH_CHILD", server)
+            .env("REFRESH_DIR", &dir)
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        while !seen.recv_timeout(Duration::from_secs(10)).unwrap().contains("refresh") {}
+        // SAFETY: the child has not been waited for, so the ID is its own.
+        unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
+        assert_eq!(child.wait().unwrap().signal(), Some(libc::SIGTERM));
+        assert_eq!(Store::open(dir.clone()).load().unwrap().refresh_token(), "hatch_refresh:r1");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// Against tests/fake_muse.py, which answers with the SDK's own Noise code

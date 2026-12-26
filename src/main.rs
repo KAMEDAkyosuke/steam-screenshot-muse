@@ -18,6 +18,7 @@ mod queue;
 mod sender;
 mod session;
 mod setup;
+mod shutdown;
 mod steam;
 mod watch;
 
@@ -117,6 +118,7 @@ fn run(args: &[&str]) -> Result<(), String> {
             .is_some_and(|v| matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")),
         steam: steam::Steam::find(env_value("STEAM_DIR").map(PathBuf::from)),
     };
+    shutdown::install();
     let client = muse::Client::new(store, session_id);
     match args {
         [] | ["run"] => watch::run(&config, &client),

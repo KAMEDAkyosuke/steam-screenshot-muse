@@ -91,6 +91,7 @@ SOURCES=(
     "src/sender.rs"
     "src/session.rs"
     "src/setup.rs"
+    "src/shutdown.rs"
     "src/steam.rs"
     "src/watch.rs"
 )

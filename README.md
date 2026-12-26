@@ -145,7 +145,7 @@ Steam saves each screenshot as `~/.local/share/Steam/userdata/<account>/760/remo
 | `src/pair.rs` | The `pair` command |
 | `src/bluetooth.rs`, `src/bluez_config.rs` | The Bluetooth service, through BlueZ, and BlueZ's settings |
 | `src/setup.rs`, `src/protocol.rs` | The app's commands while pairing, and their encryption |
-| `src/pairing.rs` | The pairing record |
+| `src/pairing.rs`, `src/shutdown.rs` | The pairing record; saving renewed tokens before the program ends |
 | `src/api.rs`, `src/session.rs`, `src/noise.rs` | The Muse API, the session, Noise and its framing |
 | `src/picture.rs` | The 2 MiB limit |
 
