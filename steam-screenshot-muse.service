@@ -1,0 +1,12 @@
+[Unit]
+Description=Send new Steam screenshots to Muse
+Documentation=https://github.com/KAMEDAkyosuke/steam-screenshot-muse
+
+[Service]
+EnvironmentFile=%h/.config/steam-screenshot-muse/config.env
+ExecStart=%h/.local/bin/steam-screenshot-muse run
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=default.target
