@@ -76,6 +76,7 @@ trap 'rm -rf "$tmp"' EXIT
 SOURCES=(
     "Cargo.toml"
     "Cargo.lock"
+    "src/gamescope.rs"
     "src/main.rs"
     "src/api.rs"
     "src/bluetooth.rs"

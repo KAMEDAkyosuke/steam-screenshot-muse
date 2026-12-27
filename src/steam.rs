@@ -63,13 +63,27 @@ impl Steam {
         if appid == "7" {
             return "Steam".to_string(); // the Steam client itself, outside a game
         }
-        for lib in self.library_dirs() {
-            let manifest = lib.join("steamapps").join(format!("appmanifest_{appid}.acf"));
-            if let Some(name) = read_text(&manifest).and_then(|t| vdf_value(&t, "name")) {
-                return name;
-            }
+        self.steam_name(appid)
+            .or_else(|| self.shortcut_name(account, appid))
+            .unwrap_or_else(|| format!("App {appid}"))
+    }
+
+    /// The folder's number if the screenshot is not from one of Steam's own
+    /// games that are installed.
+    pub fn shortcut_folder(&self, path: &Path) -> Option<u32> {
+        let appid = &self.parts(path).filter(|p| p.len() == 6)?[3];
+        if appid == "7" || self.steam_name(appid).is_some() {
+            return None;
         }
-        self.shortcut_name(account, appid).unwrap_or_else(|| format!("App {appid}"))
+        appid.parse().ok()
+    }
+
+    /// The name of an installed game of Steam's own.
+    fn steam_name(&self, appid: &str) -> Option<String> {
+        self.library_dirs().iter().find_map(|lib| {
+            let manifest = lib.join("steamapps").join(format!("appmanifest_{appid}.acf"));
+            vdf_value(&read_text(&manifest)?, "name")
+        })
     }
 
     fn library_dirs(&self) -> Vec<PathBuf> {
@@ -88,51 +102,65 @@ impl Steam {
     }
 
     /// Name of the non-Steam game (a shortcut added to Steam) of a screenshot
-    /// folder. Such a folder is named after the low 24 bits of the shortcut's
-    /// 32-bit appid. screenshots.vdf lists shortcut names under their 64-bit
-    /// game id, (appid << 32) | 0x02000000; shortcuts.vdf holds each
-    /// shortcut's appid and name in binary.
+    /// folder. The low 24 bits of the folder's number are those of the
+    /// shortcut's 32-bit appid. The rest is 0, or a high byte that differs
+    /// from the appid's (seen on SteamOS 3.9: folder 0x948036fb, appid
+    /// 0xe58036fb).
     fn shortcut_name(&self, account: &str, folder: &str) -> Option<String> {
-        let folder: u64 = folder.parse().ok()?;
+        let folder: u32 = folder.parse().ok()?;
+        // Between the two are only the numbers of Steam's own games.
+        if folder > 0xFF_FFFF && folder < 0x8000_0000 {
+            return None;
+        }
         let account_dir = self.userdata.join(account);
-
+        // First the shortcuts there are now, with their current names, then
+        // those Steam noted with the screenshots, some of them since removed.
+        let mut names = fs::read(account_dir.join("config").join("shortcuts.vdf")).map(|d| shortcuts(&d)).unwrap_or_default();
         if let Some(text) = read_text(&account_dir.join("760").join("screenshots.vdf")) {
-            let mut in_names = false;
-            for line in text.lines() {
-                let tokens = vdf_tokens(line);
-                match tokens.as_slice() {
-                    [key] if key == "shortcutnames" => in_names = true,
-                    [gid, name] if in_names => {
-                        if gid.parse::<u64>().is_ok_and(|g| (g >> 32) & 0xFF_FFFF == folder) {
-                            return Some(name.clone());
-                        }
-                    }
-                    [] if in_names && line.trim() == "}" => in_names = false,
-                    _ => {}
+            names.extend(noted_shortcuts(&text));
+        }
+        let by = |mask: u32| names.iter().find(|(appid, _)| appid & mask == folder & mask);
+        by(u32::MAX).or_else(|| by(0xFF_FFFF)).map(|(_, name)| name.clone())
+    }
+}
+
+/// The appid and name of each shortcut in shortcuts.vdf, which is binary.
+fn shortcuts(data: &[u8]) -> Vec<(u32, String)> {
+    const APPID: &[u8] = b"\x02appid\x00";
+    const NAME: &[u8] = b"\x01AppName\x00";
+    let mut found = Vec::new();
+    let mut rest = data;
+    while let Some(at) = find(rest, APPID) {
+        rest = &rest[at + APPID.len()..];
+        let Some((id, after)) = rest.split_first_chunk::<4>() else { break };
+        if let Some(name) = after.strip_prefix(NAME) {
+            let name = name.split(|&b| b == 0).next().unwrap_or_default();
+            if !name.is_empty() {
+                found.push((u32::from_le_bytes(*id), String::from_utf8_lossy(name).into_owned()));
+            }
+        }
+    }
+    found
+}
+
+/// The same from the "shortcutnames" of screenshots.vdf, which lists them
+/// under their 64-bit game id, (appid << 32) | 0x02000000.
+fn noted_shortcuts(text: &str) -> Vec<(u32, String)> {
+    let mut found = Vec::new();
+    let mut in_names = false;
+    for line in text.lines() {
+        match vdf_tokens(line).as_slice() {
+            [key] if key == "shortcutnames" => in_names = true,
+            [gid, name] if in_names => {
+                if let Ok(gid) = gid.parse::<u64>() {
+                    found.push(((gid >> 32) as u32, name.clone()));
                 }
             }
+            [] if in_names && line.trim() == "}" => in_names = false,
+            _ => {}
         }
-
-        let data = fs::read(account_dir.join("config").join("shortcuts.vdf")).ok()?;
-        const APPID: &[u8] = b"\x02appid\x00";
-        const NAME: &[u8] = b"\x01AppName\x00";
-        let mut i = 0;
-        while let Some(at) = find(&data[i..], APPID) {
-            let start = i + at + APPID.len();
-            i = start;
-            let (Some(id), Some(rest)) = (data.get(start..start + 4), data.get(start + 4..)) else { break };
-            if !rest.starts_with(NAME) {
-                continue;
-            }
-            let appid = u32::from_le_bytes(id.try_into().ok()?) as u64;
-            let name = &rest[NAME.len()..];
-            let name = &name[..name.iter().position(|&b| b == 0).unwrap_or(name.len())];
-            if appid & 0xFF_FFFF == folder {
-                return Some(String::from_utf8_lossy(name).into_owned());
-            }
-        }
-        None
     }
+    found
 }
 
 /// "YYYY-MM-DD hh:mm:ss" from a name such as 20261215184200_1.jpg, else now.
@@ -263,7 +291,26 @@ mod tests {
         let s = Steam { dir: dir.clone(), userdata: dir.join("userdata") };
         let shot = dir.join("userdata/1/760/remote/8402683/screenshots/20261215184200_1.jpg");
         assert_eq!(s.game_name(&shot), "Battle.net");
-        assert_eq!(s.game_name(&dir.join("userdata/1/760/remote/99/screenshots/a.jpg")), "App 99");
+        let name = |folder: &str| s.game_name(&dir.join(format!("userdata/1/760/remote/{folder}/screenshots/a.jpg")));
+        assert_eq!(name("99"), "App 99");
+        assert_eq!(name("2491430651"), "Battle.net"); // 0x948036fb, another high byte
+        assert_eq!(name("25179899"), "App 25179899"); // 0x18036fb, a Steam game's number
+
+        let folder = |folder: &str| s.shortcut_folder(&dir.join(format!("userdata/1/760/remote/{folder}/screenshots/a.jpg")));
+        fs::create_dir_all(dir.join("steamapps")).unwrap();
+        fs::write(dir.join("steamapps/appmanifest_42.acf"), "\"AppState\"\n{\n\t\"name\"\t\"X\"\n}").unwrap();
+        assert_eq!((folder("2491430651"), folder("42"), folder("7")), (Some(2491430651), None, None));
+
+        // The current name wins over the one noted with the screenshots.
+        fs::create_dir_all(dir.join("userdata/1/config")).unwrap();
+        fs::write(
+            dir.join("userdata/1/config/shortcuts.vdf"),
+            b"\x00shortcuts\x00\x000\x00\x02appid\x00\xfb\x36\x80\xe5\x01AppName\x00Diablo IV\x00\x01Exe\x00x\x00\x08\x08\x08",
+        )
+        .unwrap();
+        assert_eq!(name("2491430651"), "Diablo IV");
+        assert_eq!(name("8402683"), "Diablo IV");
+        assert_eq!(s.game_name(&dir.join("userdata/1/760/remote/15765101/screenshots/a.jpg")), "ProtonUp-Qt");
         fs::remove_dir_all(&dir).unwrap();
     }
 }

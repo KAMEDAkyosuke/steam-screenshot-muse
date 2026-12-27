@@ -9,7 +9,8 @@ use std::time::Duration;
 use inotify::{EventMask, Inotify, WatchDescriptor, WatchMask};
 
 use crate::network::Network;
-use crate::queue::Queue;
+use crate::gamescope;
+use crate::queue::{Item, Queue};
 use crate::{muse, sender, Config};
 
 struct Watcher<'a> {
@@ -80,7 +81,9 @@ impl Watcher<'_> {
 
     fn found(&mut self, path: PathBuf, send: bool) {
         if self.seen.insert(path.clone()) && send {
-            self.queue.push(path);
+            // Asked now: by the time it is sent, the game may have ended.
+            let title = self.config.steam.shortcut_folder(&path).and_then(gamescope::window_title);
+            self.queue.push(Item { path, title });
         }
     }
 

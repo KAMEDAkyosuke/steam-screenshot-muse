@@ -7,6 +7,7 @@
 mod api;
 mod bluetooth;
 mod bluez_config;
+mod gamescope;
 mod muse;
 mod network;
 mod noise;
@@ -136,7 +137,7 @@ fn run(args: &[&str]) -> Result<(), String> {
         }
         ["send", file] => {
             let path = std::fs::canonicalize(file).map_err(|e| format!("{file}: {e}"))?;
-            send_screenshot(&config, &client, &path).map_err(|e| e.to_string())?;
+            send_screenshot(&config, &client, &path, None).map_err(|e| e.to_string())?;
             println!("Sent {file}");
             Ok(())
         }
@@ -144,14 +145,15 @@ fn run(args: &[&str]) -> Result<(), String> {
     }
 }
 
-/// The text sent with a screenshot.
-pub fn message(config: &Config, path: &Path) -> String {
+/// The text sent with a screenshot. `title` is that of the game's window, if known.
+pub fn message(config: &Config, path: &Path, title: Option<&str>) -> String {
+    let game = title.map_or_else(|| config.steam.game_name(path), str::to_string);
     config
         .message_format
-        .replace("{game}", &config.steam.game_name(path))
+        .replace("{game}", &game)
         .replace("{time}", &steam::shot_time(path))
 }
 
-pub fn send_screenshot(config: &Config, client: &muse::Client, path: &Path) -> Result<(), muse::SendError> {
-    client.send_image(path, &message(config, path))
+pub fn send_screenshot(config: &Config, client: &muse::Client, path: &Path, title: Option<&str>) -> Result<(), muse::SendError> {
+    client.send_image(path, &message(config, path, title))
 }

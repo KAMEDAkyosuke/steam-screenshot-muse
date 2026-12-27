@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use crate::muse::{self, SendError};
 use crate::network::{Network, State};
-use crate::queue::Queue;
+use crate::queue::{Item, Queue};
 use crate::{send_screenshot, Config};
 
 /// How long to trust NetworkManager's "offline" before trying anyway: its
@@ -36,7 +36,7 @@ pub fn run(config: &Config, client: &muse::Client, queue: &Queue, network: &Netw
         Err(e) => println!("WARNING {e}"),
     }
     loop {
-        let path = queue.front();
+        let Item { path, title } = queue.front();
         if !path.is_file() {
             println!("WARNING {} is gone; not sent", path.display());
             queue.remove(&path);
@@ -53,9 +53,9 @@ pub fn run(config: &Config, client: &muse::Client, queue: &Queue, network: &Netw
             }
         }
 
-        match send_screenshot(config, client, &path) {
+        match send_screenshot(config, client, &path, title.as_deref()) {
             Ok(()) => {
-                println!("INFO sent {} ({})", path.display(), crate::message(config, &path));
+                println!("INFO sent {} ({})", path.display(), crate::message(config, &path, title.as_deref()));
                 queue.remove(&path);
                 retry = FIRST_RETRY;
                 if config.delete_after_send {

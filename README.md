@@ -69,7 +69,7 @@ Each screenshot is a message from you in the chat, with the image and a text lik
 
 - Muse reads it as any message, so it may answer each one. `MESSAGE_FORMAT` can say what you want done with the pictures.
 - Only screenshots taken after the service first started are sent; older ones are left alone.
-- Non-Steam games show the name of their Steam shortcut.
+- Non-Steam games show the title of their window, so a game started from a launcher, such as Battle.net, has its own name. Outside Game Mode, or if the game has already ended, they show the name of their Steam shortcut.
 - Screenshots taken by any Steam account on the machine are sent.
 - Muse takes images up to 2 MiB. A larger one is sent as a JPEG of lower quality, and scaled down if that is not enough. The file on the machine is not changed.
 
@@ -140,6 +140,7 @@ Steam saves each screenshot as `~/.local/share/Steam/userdata/<account>/760/remo
 
 | Path | What |
 |---|---|
+| `src/gamescope.rs` | The title of the running game's window |
 | `src/watch.rs`, `src/steam.rs`, `src/queue.rs`, `src/network.rs`, `src/sender.rs` | From steam-screenshot-discord |
 | `src/muse.rs` | Sending: VM lookup, token refresh, errors |
 | `src/pair.rs` | The `pair` command |

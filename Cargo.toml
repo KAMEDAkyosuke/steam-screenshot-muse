@@ -1,6 +1,6 @@
 [package]
 name = "steam-screenshot-muse"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2021"
 license = "MIT AND Apache-2.0"
 description = "Sends new Steam screenshots to Muse, as a Muse gadget"
@@ -21,6 +21,7 @@ sha2 = "0.11"
 tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 ureq = "3"
 webpki-roots = "1"
+x11rb = { version = "0.13", default-features = false }
 x25519-dalek = { version = "3", features = ["static_secrets"] }
 zbus = "5"
 
