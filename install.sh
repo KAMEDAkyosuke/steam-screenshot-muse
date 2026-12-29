@@ -8,6 +8,8 @@
 #   or, from a checkout:  ./install.sh [OPTIONS]
 #
 # --side-chat       send to a new side chat instead of the main chat.
+# --side-chat=per-game
+#                   send to a side chat for each game.
 # --bluez-config    for an Android phone: change BlueZ's settings while
 #                   pairing, with sudo.
 # --sdk-token FILE  read the SDK token from FILE instead of asking for it.
@@ -29,17 +31,18 @@ CONFIG_DIR="${HOME}/.config/$NAME"
 CONFIG="$CONFIG_DIR/config.env"
 UNIT_DIR="${HOME}/.config/systemd/user"
 
-usage() { echo "usage: install.sh [--side-chat] [--bluez-config] [--sdk-token FILE] [--pairing FILE]" >&2; }
+usage() { echo "usage: install.sh [--side-chat[=per-game]] [--bluez-config] [--sdk-token FILE] [--pairing FILE]" >&2; }
 die() { echo "$NAME: $*" >&2; exit 1; }
 
 pairing=""
 pair_options=()
-side_chat=0
+side_chat=""
 while (($#)); do
     case "$1" in
         --pairing) [[ $# -ge 2 ]] || { usage; exit 2; }; pairing="$2"; shift 2 ;;
         --pairing=*) pairing="${1#*=}"; shift ;;
-        --side-chat) side_chat=1; shift ;;
+        --side-chat) side_chat=one; shift ;;
+        --side-chat=per-game) side_chat=per-game; shift ;;
         --bluez-config) pair_options+=("$1"); shift ;;
         --sdk-token) [[ $# -ge 2 ]] || { usage; exit 2; }; pair_options+=("$1" "$2"); shift 2 ;;
         -h|--help) usage; exit 0 ;;
@@ -81,6 +84,7 @@ SOURCES=(
     "src/api.rs"
     "src/bluetooth.rs"
     "src/bluez_config.rs"
+    "src/chats.rs"
     "src/muse.rs"
     "src/network.rs"
     "src/noise.rs"
@@ -129,9 +133,12 @@ if [[ ! -f "$CONFIG" ]]; then
 # it as your message, so it can also say what to do with the picture.
 #MESSAGE_FORMAT="Screenshot from {game}, taken {time}"
 
-# A side chat to send to, instead of the main chat: a UUID. A new one starts a
-# new side chat with the first message.
-#MUSE_SESSION_ID=
+# The chat to send to:
+#   main      the main chat
+#   per-game  a side chat for each game
+#   a UUID    that side chat; a new one starts a new side chat with the first
+#             message
+#MUSE_SESSION_ID=main
 
 # 1 to delete each screenshot (and its thumbnail) from this machine once it
 # has been sent. Steam's Media view then keeps a broken placeholder for it,
@@ -142,11 +149,21 @@ if [[ ! -f "$CONFIG" ]]; then
 #STEAM_DIR=$HOME/.local/share/Steam
 EOF
 fi
-if ((side_chat)); then
-    if grep -q '^MUSE_SESSION_ID=.' "$CONFIG"; then
-        echo "Keeping the side chat in $CONFIG."
+if [[ -n "$side_chat" ]]; then
+    # The last one counts, as for systemd.
+    current="$(sed -n 's/^MUSE_SESSION_ID=//p' "$CONFIG" | tail -n 1 | tr -d "\"' ")"
+    case "${current,,}" in
+        ""|main) current=main ;;
+        per-game) current=per-game ;;
+        *) current=one ;;
+    esac
+    if [[ "$current" == "$side_chat" ]]; then
+        echo "Keeping the side chat setting in $CONFIG."
     else
-        printf 'MUSE_SESSION_ID=%s\n' "$(cat /proc/sys/kernel/random/uuid)" >>"$CONFIG"
+        [[ "$side_chat" == per-game ]] && value=per-game || value="$(cat /proc/sys/kernel/random/uuid)"
+        # The old setting stays as a comment. $a\ ends the last line, if it is not ended.
+        sed -i --follow-symlinks -e 's/^MUSE_SESSION_ID=/#&/' -e '$a\' "$CONFIG"
+        printf 'MUSE_SESSION_ID=%s\n' "$value" >>"$CONFIG"
     fi
 fi
 

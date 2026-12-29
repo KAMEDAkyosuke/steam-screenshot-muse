@@ -7,6 +7,7 @@ WebSocket with the SDK's own Noise code. Needs the SDK's `musegadget` package.
 import base64
 import json
 import sys
+import uuid
 
 from websockets.datastructures import Headers
 from websockets.exceptions import ConnectionClosed
@@ -15,7 +16,7 @@ from websockets.sync.server import serve
 
 from musegadget.noise import envelope, framing, noise_xx
 
-state = {"access": None, "refresh": "r0", "asleep": False, "revoked": False}
+state = {"access": None, "refresh": "r0", "asleep": False, "revoked": False, "deleted": {"deleted"}}
 CHAT = "/chat/stream"
 
 
@@ -122,6 +123,8 @@ def session(ws):
                 "image", "image/jpeg", "20261215184200_1.jpg")
             want = b"\xff\xd8\xff" + bytes(i * 7 % 251 for i in range(1_500_000))
             assert base64.b64decode(image["data_base64"], validate=True) == want
+        elif text in ("game", "delete chat"):
+            assert str(uuid.UUID(turn["session_id"])) == turn["session_id"] and "items" not in turn
         else:
             assert turn.get("session_id") in (None, "deleted") and "items" not in turn
         if text == "hang up":
@@ -129,7 +132,9 @@ def session(ws):
         state["asleep"] = state["asleep"] or text == "sleep next"
         if text == "revoke":
             state.update(access=None, revoked=True)
-        status = 404 if "session_id" in turn and text != "Screenshot" else 400 if text == "refuse" else 200
+        status = 404 if turn.get("session_id") in state["deleted"] else 400 if text == "refuse" else 200
+        if text == "delete chat":
+            state["deleted"].add(turn["session_id"])
         reply(envelope.ServiceFrame.response(sid, envelope.ApplicationResponse(status, body=b"{}", end_body=True)))
         print(f"chat {text!r}: {status}", flush=True)
 

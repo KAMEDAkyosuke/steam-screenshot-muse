@@ -1,6 +1,6 @@
 [package]
 name = "steam-screenshot-muse"
-version = "0.1.2"
+version = "0.1.3"
 edition = "2021"
 license = "MIT AND Apache-2.0"
 description = "Sends new Steam screenshots to Muse, as a Muse gadget"

@@ -12,6 +12,7 @@ use base64::Engine;
 use serde_json::{json, Value};
 
 use crate::api::{Api, FetchError, RefreshError, Vm};
+use crate::chats::{self, Chat};
 use crate::pairing::{Pairing, Store};
 use crate::picture;
 use crate::session::{ConnectError, PostError, Session};
@@ -44,7 +45,7 @@ impl fmt::Display for SendError {
 pub struct Client {
     store: Store,
     api: Api,
-    session_id: Option<String>,
+    chat: Chat,
     display_name: String,
     tls: Arc<rustls::ClientConfig>,
     /// A pairing Muse has ended: not used again.
@@ -55,7 +56,7 @@ pub struct Client {
 }
 
 impl Client {
-    pub fn new(store: Store, session_id: Option<String>) -> Client {
+    pub fn new(store: Store, chat: Chat) -> Client {
         let roots = rustls::RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.to_vec() };
         // ring, not aws-lc: it needs no C toolchain beyond Alpine's musl-dev.
         // Deprecated only for its lack of post-quantum key exchange.
@@ -68,7 +69,7 @@ impl Client {
         Client {
             store,
             api: Api::new(),
-            session_id,
+            chat,
             display_name: hostname(),
             tls: Arc::new(tls),
             revoked: Mutex::new(None),
@@ -161,10 +162,11 @@ impl Client {
     }
 
     pub fn send_text(&self, message: &str) -> Result<(), SendError> {
-        self.post(json!({ "message": message, "output_modality": "text" }))
+        self.send(json!({ "message": message, "output_modality": "text" }), None)
     }
 
-    pub fn send_image(&self, path: &Path, message: &str) -> Result<(), SendError> {
+    /// `game` tells the games apart (steam.rs), for a side chat for each.
+    pub fn send_image(&self, path: &Path, message: &str, game: Option<&str>) -> Result<(), SendError> {
         let picture = picture::load(path).map_err(SendError::Permanent)?;
         let image = json!({
             "type": "image",
@@ -178,19 +180,44 @@ impl Client {
         if !message.trim().is_empty() {
             items.insert(0, json!({ "type": "text", "text": message }));
         }
-        self.post(json!({ "message": message, "output_modality": "text", "items": items }))
+        self.send(json!({ "message": message, "output_modality": "text", "items": items }), game)
     }
 
-    fn post(&self, mut body: Value) -> Result<(), SendError> {
+    /// Sends to the chat that is set. With a side chat for each game, what is
+    /// from no game goes to the main chat.
+    fn send(&self, mut body: Value, game: Option<&str>) -> Result<(), SendError> {
+        let refused = |what: &str| Err(SendError::Transient(format!("Muse refused the side chat {what}")));
+        match (&self.chat, game) {
+            (Chat::Main, _) | (Chat::PerGame, None) => self.post(&mut body, None).map(|_| ()),
+            (Chat::Side(id), _) => match self.post(&mut body, Some(id))? {
+                Posted::Done => Ok(()),
+                Posted::NoChat => refused("(deleted?): set another MUSE_SESSION_ID and restart the service"),
+            },
+            (Chat::PerGame, Some(game)) => {
+                let id = chats::of_game(&self.store, game, None).map_err(SendError::Transient)?;
+                if let Posted::Done = self.post(&mut body, Some(&id))? {
+                    return Ok(());
+                }
+                println!("INFO Muse refused the side chat of {game} (deleted?)");
+                let id = chats::of_game(&self.store, game, Some(&id)).map_err(SendError::Transient)?;
+                match self.post(&mut body, Some(&id))? {
+                    Posted::Done => Ok(()),
+                    Posted::NoChat => refused(&format!("of {game}, and a new one too")),
+                }
+            }
+        }
+    }
+
+    fn post(&self, body: &mut Value, session_id: Option<&str>) -> Result<Posted, SendError> {
         let (pairing, vm) = self.vm()?;
         body["device_id"] = pairing.node_id().into();
-        if let Some(id) = &self.session_id {
-            body["session_id"] = id.as_str().into();
+        if let Some(id) = session_id {
+            body["session_id"] = id.into();
         }
         #[cfg(test)]
         if let Some(server) = &self.server {
             let tcp = connect(server).map_err(SendError::Transient)?;
-            return self.post_on(tcp, &format!("ws://{server}"), &pairing, &vm, &body);
+            return self.post_on(tcp, &format!("ws://{server}"), &pairing, &vm, body);
         }
         let saved = pairing.noise_host();
         if !saved.is_empty() && saved != NOISE_HOST {
@@ -201,7 +228,7 @@ impl Client {
         let tls = rustls::ClientConnection::new(self.tls.clone(), name)
             .map_err(|e| SendError::Transient(format!("TLS: {e}")))?;
         let stream = rustls::StreamOwned::new(tls, tcp);
-        self.post_on(stream, &format!("wss://{NOISE_HOST}"), &pairing, &vm, &body)
+        self.post_on(stream, &format!("wss://{NOISE_HOST}"), &pairing, &vm, body)
     }
 
     fn post_on<S: std::io::Read + std::io::Write>(
@@ -211,7 +238,7 @@ impl Client {
         pairing: &Pairing,
         vm: &Vm,
         body: &Value,
-    ) -> Result<(), SendError> {
+    ) -> Result<Posted, SendError> {
         let mut session = Session::open(stream, base, vm).map_err(|e| match e {
             ConnectError::Upgrade(status) => {
                 // The edge has no route to a suspended VM until it is woken.
@@ -228,14 +255,17 @@ impl Client {
             PostError::Unanswered(e) => SendError::Unanswered(e),
         })?;
         session.close();
-        if status == 404 && self.session_id.is_some() {
-            // Muse makes a side chat for a new ID, but refuses one that was deleted.
-            return Err(SendError::Transient(
-                "Muse refused the side chat (deleted?): set another MUSE_SESSION_ID and restart the service".to_string(),
-            ));
+        if status == 404 && body.get("session_id").is_some() {
+            return Ok(Posted::NoChat);
         }
-        outcome(status, &answer)
+        outcome(status, &answer).map(|()| Posted::Done)
     }
+}
+
+enum Posted {
+    Done,
+    /// Muse makes a side chat for a new ID, but refuses one that was deleted.
+    NoChat,
 }
 
 /// What Muse's answer to a chat post means.
@@ -328,7 +358,7 @@ mod tests {
 
     fn client_for(dir: &Path, server: String) -> Client {
         std::fs::write(dir.join("pairing.json"), RECORD).unwrap();
-        let mut client = Client::new(Store::open(dir.to_path_buf()), None);
+        let mut client = Client::new(Store::open(dir.to_path_buf()), Chat::Main);
         client.server = Some(server);
         client
     }
@@ -403,8 +433,8 @@ mod tests {
         let dir = temp_dir("muse");
         let file = dir.join("p.json");
         std::fs::write(&file, RECORD).unwrap();
-        let client = |session: Option<&str>| {
-            let mut c = Client::new(Store::open(dir.join("state")), session.map(String::from));
+        let client = |chat: Option<&str>| {
+            let mut c = Client::new(Store::open(dir.join("state")), Chat::parse(chat).unwrap());
             c.server = Some(server.clone());
             c
         };
@@ -422,9 +452,22 @@ mod tests {
         let mut data = b"\xFF\xD8\xFF".to_vec();
         data.extend((0..1_500_000u32).map(|i| (i * 7 % 251) as u8));
         std::fs::write(&shot, data).unwrap();
-        client(Some("steam-screenshots")).send_image(&shot, "Screenshot").map_err(|e| e.to_string()).unwrap();
+        client(Some("steam-screenshots")).send_image(&shot, "Screenshot", Some("app:1")).map_err(|e| e.to_string()).unwrap();
 
         assert!(matches!(client(Some("deleted")).send_text("hello"), Err(SendError::Transient(_))));
+
+        // A side chat for each game; a new one in place of one that was deleted.
+        let games = client(Some("per-game"));
+        let send = |text: &str, game| {
+            games.send(json!({ "message": text, "output_modality": "text" }), Some(game)).map_err(|e| e.to_string()).unwrap();
+            chats::of_game(&games.store, game, None).unwrap()
+        };
+        let (one, two) = (send("game", "app:1"), send("game", "app:2"));
+        assert_ne!(one, two);
+        assert_eq!(send("delete chat", "app:1"), one);
+        assert_ne!(send("game", "app:1"), one);
+        assert_eq!(send("game", "app:2"), two);
+        games.send_text("hello").map_err(|e| e.to_string()).unwrap(); // to the main chat
 
         // Told by the message: refused, no answer, asleep, pairing over.
         assert!(matches!(c.send_text("refuse"), Err(SendError::Permanent(_))));

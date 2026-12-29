@@ -68,6 +68,21 @@ impl Steam {
             .unwrap_or_else(|| format!("App {appid}"))
     }
 
+    /// What tells the game of a screenshot from others, whatever its name in
+    /// Steam becomes; None if the image is not in a screenshot folder. Games
+    /// from one launcher share a folder, so those not from Steam go by the
+    /// `title` of their window, else by the name of their shortcut.
+    pub fn game_key(&self, path: &Path, title: Option<&str>) -> Option<String> {
+        let p = self.parts(path).filter(|p| p.len() == 6)?;
+        let (account, appid) = (&p[0], &p[3]);
+        let name = if appid == "7" || self.steam_name(appid).is_some() {
+            None
+        } else {
+            title.map(str::to_string).or_else(|| self.shortcut_name(account, appid))
+        };
+        Some(name.map_or_else(|| format!("app:{appid}"), |n| format!("game:{n}")))
+    }
+
     /// The folder's number if the screenshot is not from one of Steam's own
     /// games that are installed.
     pub fn shortcut_folder(&self, path: &Path) -> Option<u32> {
@@ -300,6 +315,14 @@ mod tests {
         fs::create_dir_all(dir.join("steamapps")).unwrap();
         fs::write(dir.join("steamapps/appmanifest_42.acf"), "\"AppState\"\n{\n\t\"name\"\t\"X\"\n}").unwrap();
         assert_eq!((folder("2491430651"), folder("42"), folder("7")), (Some(2491430651), None, None));
+
+        let key = |folder: &str, title| s.game_key(&dir.join(format!("userdata/1/760/remote/{folder}/screenshots/a.jpg")), title);
+        assert_eq!(key("42", None).as_deref(), Some("app:42"));
+        assert_eq!(key("7", None).as_deref(), Some("app:7"));
+        assert_eq!(key("99", None).as_deref(), Some("app:99")); // not installed any more
+        assert_eq!(key("8402683", Some("Diablo IV")).as_deref(), Some("game:Diablo IV"));
+        assert_eq!(key("8402683", None).as_deref(), Some("game:Battle.net"));
+        assert_eq!(s.game_key(Path::new("/elsewhere/a.jpg"), None), None);
 
         // The current name wins over the one noted with the screenshots.
         fs::create_dir_all(dir.join("userdata/1/config")).unwrap();

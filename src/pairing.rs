@@ -162,6 +162,10 @@ impl Store {
         &self.path
     }
 
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
     pub fn lock(&self) -> Result<Lock, String> {
         let error = |e: std::io::Error| format!("cannot lock {}: {e}", self.dir.display());
         fs::DirBuilder::new().recursive(true).mode(0o700).create(&self.dir).map_err(error)?;
@@ -211,7 +215,8 @@ impl Store {
         self.write(&self.path, &pairing.0)
     }
 
-    fn write(&self, path: &Path, value: &Value) -> Result<(), String> {
+    /// Replaces a file in the store's folder; hold the lock.
+    pub fn write(&self, path: &Path, value: &Value) -> Result<(), String> {
         let tmp = path.with_extension("json.tmp");
         (|| {
             let _ = fs::remove_file(&tmp);

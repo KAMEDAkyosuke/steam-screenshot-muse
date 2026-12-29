@@ -7,6 +7,7 @@
 mod api;
 mod bluetooth;
 mod bluez_config;
+mod chats;
 mod gamescope;
 mod muse;
 mod network;
@@ -47,8 +48,11 @@ commands:
 environment:
   MESSAGE_FORMAT     text sent with each screenshot; {game} and {time} are
                      replaced (default: \"Screenshot from {game}, taken {time}\")
-  MUSE_SESSION_ID    a side chat to send to, instead of the main chat
-                     (letters, digits and dashes; a new ID starts a new chat)
+  MUSE_SESSION_ID    the chat to send to (default: main)
+                       main      the main chat
+                       per-game  a side chat for each game
+                       an ID     that side chat (letters, digits and dashes;
+                                 a new ID starts a new chat)
   DELETE_AFTER_SEND  1 to delete a screenshot (and its thumbnail) from this
                      machine once it is sent (default: 0)
   STEAM_DIR          Steam's data folder, if it is not found by itself";
@@ -63,10 +67,6 @@ pub struct Config {
 
 fn env_value(name: &str) -> Option<String> {
     std::env::var(name).ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty())
-}
-
-fn valid_session_id(id: &str) -> bool {
-    (1..=64).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
 
 fn main() -> ExitCode {
@@ -109,10 +109,7 @@ fn run(args: &[&str]) -> Result<(), String> {
         return pair::run(store, options);
     }
 
-    let session_id = env_value("MUSE_SESSION_ID");
-    if session_id.as_deref().is_some_and(|id| !valid_session_id(id)) {
-        return Err("MUSE_SESSION_ID must be 1 to 64 letters, digits and dashes".to_string());
-    }
+    let chat = chats::Chat::parse(env_value("MUSE_SESSION_ID").as_deref())?;
     let config = Config {
         message_format: env_value("MESSAGE_FORMAT").unwrap_or_else(|| DEFAULT_FORMAT.to_string()),
         delete_after_send: env_value("DELETE_AFTER_SEND")
@@ -120,7 +117,7 @@ fn run(args: &[&str]) -> Result<(), String> {
         steam: steam::Steam::find(env_value("STEAM_DIR").map(PathBuf::from)),
     };
     shutdown::install();
-    let client = muse::Client::new(store, session_id);
+    let client = muse::Client::new(store, chat);
     match args {
         [] | ["run"] => watch::run(&config, &client),
         ["check"] => {
@@ -155,5 +152,5 @@ pub fn message(config: &Config, path: &Path, title: Option<&str>) -> String {
 }
 
 pub fn send_screenshot(config: &Config, client: &muse::Client, path: &Path, title: Option<&str>) -> Result<(), muse::SendError> {
-    client.send_image(path, &message(config, path, title))
+    client.send_image(path, &message(config, path, title), config.steam.game_key(path, title).as_deref())
 }

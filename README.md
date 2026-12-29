@@ -32,7 +32,7 @@ curl -fsSL https://raw.githubusercontent.com/KAMEDAkyosuke/steam-screenshot-muse
 
 Or, from a checkout: `./install.sh --side-chat`
 
-- `--side-chat` sends to a new side chat. Without it, screenshots go to the main chat.
+- `--side-chat` sends to a new side chat, and `--side-chat=per-game` to a side chat for each game. Without either, screenshots go to the main chat.
 - `--bluez-config` is needed for an **Android** phone ([below](#pairing)).
 
 The installer builds the tool in a Rust container with podman: this takes a few minutes and downloads about 1 GB, removed afterwards. Then it asks for the SDK token, and the machine can be found as a new gadget for 10 minutes:
@@ -70,6 +70,7 @@ Each screenshot is a message from you in the chat, with the image and a text lik
 - Muse reads it as any message, so it may answer each one. `MESSAGE_FORMAT` can say what you want done with the pictures.
 - Only screenshots taken after the service first started are sent; older ones are left alone.
 - Non-Steam games show the title of their window, so a game started from a launcher, such as Battle.net, has its own name. Outside Game Mode, or if the game has already ended, they show the name of their Steam shortcut.
+- With `MUSE_SESSION_ID=per-game`, each game has its own side chat, which starts with its first screenshot. If you delete it in the app, the game's next screenshot starts a new one. Non-Steam games are told apart by the name described above, so a game whose window title changes gets more than one, and outside Game Mode the games of a launcher share one. Screenshots of Steam itself have their own side chat; test messages go to the main chat.
 - Screenshots taken by any Steam account on the machine are sent.
 - Muse takes images up to 2 MiB. A larger one is sent as a JPEG of lower quality, and scaled down if that is not enough. The file on the machine is not changed.
 
@@ -89,7 +90,7 @@ The settings are in `~/.config/steam-screenshot-muse/config.env`:
 | Setting | Meaning |
 |---|---|
 | `MESSAGE_FORMAT` | The text sent with each screenshot. `{game}` and `{time}` are replaced. Default: `Screenshot from {game}, taken {time}` |
-| `MUSE_SESSION_ID` | The side chat to send to; not set: the main chat. A new ID (use a UUID, from `uuidgen`) starts a new side chat. An ID whose chat was deleted in the app is refused: set a new one |
+| `MUSE_SESSION_ID` | The chat to send to. `main` (default): the main chat. `per-game`: a side chat for each game. An ID: that side chat; a new ID (use a UUID, from `uuidgen`) starts a new one, and one whose chat was deleted in the app is refused: set a new one |
 | `DELETE_AFTER_SEND` | `1` to delete each screenshot and its thumbnail from the machine once Muse has acknowledged it. Default: `0` |
 | `STEAM_DIR` | Steam's data folder, if it is not found by itself |
 
@@ -142,6 +143,7 @@ Steam saves each screenshot as `~/.local/share/Steam/userdata/<account>/760/remo
 |---|---|
 | `src/gamescope.rs` | The title of the running game's window |
 | `src/watch.rs`, `src/steam.rs`, `src/queue.rs`, `src/network.rs`, `src/sender.rs` | From steam-screenshot-discord |
+| `src/chats.rs` | The chat to send to, and each game's side chat, kept in `~/.local/state/steam-screenshot-muse/side-chats.json` |
 | `src/muse.rs` | Sending: VM lookup, token refresh, errors |
 | `src/pair.rs` | The `pair` command |
 | `src/bluetooth.rs`, `src/bluez_config.rs` | The Bluetooth service, through BlueZ, and BlueZ's settings |
